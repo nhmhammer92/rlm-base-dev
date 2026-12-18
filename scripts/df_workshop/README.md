@@ -2,8 +2,8 @@
 
 Toolkit that captures the **workshop-specific drift** on the DF working org
 (`df26-ws`, TSO source `sb0-264upgrade`) and reinserts it into any fresh clone,
-until the OrgFarm template process absorbs it. Source of truth is the Slack
-canvas *"DF Hands On Working/Dev Org"* (`F0BU8CSKNU8`).
+until the OrgFarm template process absorbs it. Source of truth is an internal
+Slack canvas.
 
 > **This is a stopgap.** The canvas asks for this data to live in the OrgFarm
 > **template**. This toolkit exists so a clone is usable *today*; it is not the
@@ -101,9 +101,10 @@ clone, and reprices against it.
 
 QuoteLineItem / QuoteLineItemAttribute / QuoteLineDetail / ramp segments are
 **derived** — the platform generates them when a quote is created and priced.
-Direct `QuoteLineItem` DML is rejected for TermDefined products
-(BillingFrequency ⇄ BillingTreatment coupling) and produces un-priced,
-inconsistent lines even where accepted. So the quotes must be **re-created
+Direct `QuoteLineItem` DML produces un-priced, inconsistent lines. (A TermDefined
+line whose billing frequency differs from the pricing term needs a treatment that
+allows it on either route: BillingFrequency ⇄ BillingTreatment coupling.) So the
+quotes must be **re-created
 through `POST /connect/rev/sales-transaction/actions/place`** (Place Sales
 Transaction) and priced (`pricingPref: system`), letting the org generate the
 children. This mirrors `scripts/build_quote_to_asset.py`.

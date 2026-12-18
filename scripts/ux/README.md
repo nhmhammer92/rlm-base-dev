@@ -100,7 +100,8 @@ rejected. `python scripts/ux/ux_tool.py flags` prints the `cumulusci.yml` view.
 A tier (standalone page directory, flexipage patch, app patch or layout tier) is
 assembled only when every flag in its gate is on. Gates mirror the `when:` of the
 deploy steps that ship the metadata the tier references, so turning a parent flag
-off drops the tier too: `approvals` needs `quantumbit and approvals`, and
+off drops the tier too: `approvals` needs `quantumbit and approvals`,
+`asset_lifecycle_actions` needs `quantumbit and asset_lifecycle_actions`, and
 `prm_pricing` needs `prm and prm_pricing`. For example, `--flag prm=false` drops
 the Channel Program pages and the PRM pricing patches even though
 `prm_pricing` is still true. The gates are defined in `_flags.py`; see
@@ -126,8 +127,11 @@ the Channel Program pages and the PRM pricing patches even though
 - `diff` and `writeback` need a `retrieve` first; `writeback` also refuses an empty
   `flexipages/` directory.
 - `writeback --apply` rewrites a patch file only when the org changed what the
-  patch produces, but that rewrite drops the file's YAML comments. Restore any
-  rationale comments from `git diff` before committing.
+  patch produces, and then edits only the entries and keys that changed: the rest
+  of the file, comments and quoting included, is left as it was. A comment inside
+  a value that changed is not kept, and a file whose layout it can't follow is
+  rewritten whole, comments lost. Either way it logs a warning naming what was
+  lost; restore any rationale comments from `git diff` before committing.
 - `retrieve` and `capture-drift` overwrite `unpackaged/post_ux/flexipages/` with
   org state. Run `assemble` (or `git checkout unpackaged/post_ux/`) afterwards if
   you do not mean to commit that state.
@@ -138,7 +142,7 @@ the Channel Program pages and the PRM pricing patches even though
 |--------|----------|
 | `ux_tool.py` | argparse CLI (`main(argv)` is importable for tests) |
 | `_context.py` | `UxContext`, `UxError`, `UxOptionError` |
-| `_flags.py` | Known flags, tier gates (`gate_enabled`), `_STANDALONE_ORDER`, `FLEXIPAGE_PATCH_ORDER`, `APP_PATCH_ORDER`, `LAYOUT_TIERS`, source suffixes, flexipage source resolver, flag loading/precedence |
+| `_flags.py` | Known flags, tier gates (`gate_enabled`), `_STANDALONE_ORDER`, `FLEXIPAGE_PATCH_ORDER`, `APP_PATCH_ORDER`, `CONDITIONAL_APP_PATCH_ORDER`, `LAYOUT_TIERS`, source suffixes, flexipage source resolver, flag loading/precedence |
 | `_xml.py` | Salesforce metadata XML helpers: namespace, `write_xml`, element and valueList lookups |
 | `_patch_ops.py` | One entry per flexipage patch type (apply, reverse, describe, refresh); add a patch type here |
 | `_assemble.py` | `UxAssembler` (`run`, `assemble_flexipages`), selection validation, profile/app/object patches |

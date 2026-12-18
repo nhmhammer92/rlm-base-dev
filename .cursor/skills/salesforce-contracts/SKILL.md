@@ -5,7 +5,12 @@ description: >-
   in Revenue Cloud orgs and this Foundations repository. Use for contract types,
   lifecycle state models, clause libraries, document templates, Context Service,
   permissions, and CLM data migration. Read the release-matched Help and
-  Contracts Developer Guide snapshots before asserting product behavior.
+  Salesforce Contracts guide snapshots before asserting product behavior.
+metadata:
+  area: knowledge
+  title: "Salesforce Contracts"
+  router: "Set up, query, author, or troubleshoot Salesforce Contracts CLM"
+  writes_org: "true"
 ---
 
 # Salesforce Contracts — Setup and Content Workflows
@@ -25,8 +30,8 @@ in Salesforce orgs and the Revenue Cloud Foundations repository.
 4. Treat setup prerequisites as a dependency chain: feature/license access,
    settings and permissions, contract type/state configuration, then content
    and workflow verification.
-5. Keep clause category configuration, clause sets, and clause records aligned;
-   migration order and lifecycle validations are significant.
+5. Keep clause category configuration, clause sets, clause records, and clause
+   content tokens aligned; migration order and lifecycle validations are significant.
 6. Route document-template and ODT implementation details to
    `document-generation` and `odt-authoring`; use `context-service` for Context
    Definitions and mappings.
@@ -56,6 +61,8 @@ in Salesforce orgs and the Revenue Cloud Foundations repository.
 | Use this skill when… | Also read… |
 |---|---|
 | Enabling CLM or diagnosing missing setup | `setup-and-diagnostics.md` |
+| Who can see or edit a contract (sharing, Restriction Rules, read-only) | `sharing-and-access.md`; check a user with `scripts/run_as_probe.py` (`apex-security-hardening`) |
+| Contact roles, signature status, quote-to-contract start date | `contract-record-behaviors.md` |
 | Querying contract, state, clause, or template configuration | `data-model-and-queries.md` and `revenue-cloud-data-model` |
 | Creating or changing clauses or templates | `content-and-migration.md` |
 | Editing document templates, tokens, or ODTs | `document-generation` and/or `odt-authoring` |
@@ -96,7 +103,7 @@ in Salesforce orgs and the Revenue Cloud Foundations repository.
 Search `docs/salesforce/264/help/manifest.json` for clause topics, read the
 matching article under `help/articles/`, and compare it with the relevant page in
 `docs/salesforce/264/dev-guide-contracts/articles/`. Use the Help article for
-admin steps and the Contracts developer guide for schema, migration, or API
+admin steps and the Salesforce Contracts guide for schema, migration, or API
 details.
 
 ### Diagnose a missing clause or template
@@ -109,8 +116,13 @@ template prerequisites. See `data-model-and-queries.md` for SOQL patterns.
 ### Trace what Foundations seeds
 
 Inspect `datasets/sfdmu/qb/en-US/qb-clm/README.md` and `export.json`. The shipped
-plan upserts clause category configurations, document clause sets, and state
-model records; it does not provide complete clause bodies or document templates.
+plan upserts clause category configurations, state definitions and state action
+definitions; state values, transitions and transition actions are insert-only
+(`skipExistingRecords`, so an edited CSV row never updates an existing org row). The
+`insert_clm_clause_sets` step then inserts the missing document clause sets (always
+as Draft, leaving existing sets alone). Neither provides complete clause bodies or
+document templates.
+A non-scratch (prod) load runs the `load_clm_data_prod` flow: `insert_clm_data_prod` alone skips clause sets.
 The `clm_data` flag is separate from the `clm` feature flag.
 
 ## Validation Checks
@@ -119,12 +131,53 @@ The `clm_data` flag is separate from the `clm` feature flag.
   clearly identify the external source and its date.
 - Confirm each object, field, lookup, and relationship in the target org before
   using SOQL or recommending a data plan.
-- Confirm clause category/set/clause migration order and clause lifecycle
+- Confirm clause category/set/clause/content-token migration order and clause lifecycle
   constraints before planning a content migration.
 - Check CLM license and permission prerequisites against the target org, not only
   the permission-set group shipped in this repo.
 - For repository changes, follow `doc-consistency` and the relevant document,
   Context Service, or SFDMU skill.
+
+### Org read-back
+
+Run these only for a write the user asked for (see DO NOT). Record the row counts you
+need before the write.
+
+- **CLM sample data** (`insert_clm_data`, `insert_clm_clause_sets`, `load_clm_data_prod`).
+  Wait for: none (synchronous), but the platform creates the `Legal` state definition
+  inactive, so a second `insert_clm_data` run is needed to activate it. For each object of
+  the `qb-clm` plan query the org (`sf data query --target-org <sf_alias_or_username> --query "..."`) and compare
+  with the plan CSV on the plan's key, not the name alone (state, transition and action names repeat
+  across the `Legal` and `Contract LifeCycle Management` definitions):
+  - `SELECT Name, IsActive, ReferenceObject, ReferenceField, VersionNumber, AdditionalField, AdditionalFieldValue FROM ObjectStateDefinition`;
+  - `SELECT Name, ObjectStateDefinition.Name, ReferenceRecordAccessType FROM ObjectStateValue`, key (`Name`, definition);
+  - `SELECT Name, ObjectStateDefinition.Name, FromState.Name, ToState.Name FROM ObjectStateTransition`, key (`Name`, definition), and the from and to states must equal the CSV's (a wrong parent lookup loads blank or is rejected);
+  - `SELECT Name, ObjectStateDefinition.Name, ObjectStateTransition.Name, ObjectStateActionDefinition.Name, IsActive, DisplaySequence FROM ObjectStateTransitionAction`, key (`Name`, definition);
+  - `SELECT Name, ActionType, DisplayLabel FROM ObjectStateActionDefinition` and `SELECT DeveloperName, MasterLabel, UsageType FROM ClauseCatgConfiguration` (keyed by `DeveloperName`, the CSV has no `Name`).
+
+  A key missing from the org is a missing row, a key twice is a duplicate, an extra row (the platform also
+  seeds some) is not a failure by itself. The three `skipExistingRecords` objects keep the org's values, so
+  for them compare keys and lookups, not edited values.
+  For `insert_clm_clause_sets` query `SELECT Name, Status, Category FROM DocumentClauseSet`
+  (the task writes the `Category` picklist, not `CategoryReference`; map it via `ClauseCatgConfiguration`;
+  no `LIMIT`): each CSV row appears once with its category, and
+  `Status` is Draft whatever the CSV says.
+- **Restriction Rule** (Tooling `POST .../tooling/sobjects/RestrictionRule` or a deployed
+  `.rule`). Wait for: none (synchronous). Query
+  `SELECT Id, DeveloperName, IsActive FROM RestrictionRule WHERE DeveloperName = '<name>'`
+  with `--use-tooling-api`: one row, `IsActive` as intended. Then `sf api request rest`
+  GET of `/services/data/v68.0/tooling/sobjects/RestrictionRule/<Id>` and compare
+  `Metadata` (`recordFilter`, `userCriteria`, `targetEntity`, `enforcementType`, `active`) with the body sent.
+  Enforcement is a separate result: run `scripts/run_as_probe.py` as a user inside and one
+  outside the criteria and compare the user-mode and system-mode counts with the intended
+  filter (`apex-security-hardening`). After deleting a rule, the query returns no row.
+- **Context Service for contracts** (`enable_clm_context_service`). The toggle has no API
+  (`setup-and-diagnostics.md`): label it "unverified: human must read back" on the
+  General Settings page. Its effect is readable: after `extend_context_contracts`,
+  `SELECT DeveloperName FROM ContextDefinition WHERE DeveloperName LIKE '%ContractsContext%'`
+  lists the base and `RLM_ContractsContext` definitions, and
+  `SELECT ContextDefinitionId, ContextDefinition.DeveloperName, IsActive FROM ContextDefinitionVersion WHERE ContextDefinition.DeveloperName = 'RLM_ContractsContext'`
+  shows exactly one active row; the `__stdctx` definitions have no version rows, so for those existence is the check.
 
 ## Sub-files
 
@@ -134,3 +187,7 @@ The `clm_data` flag is separate from the `clm` feature flag.
   template workflows.
 - Read [`data-model-and-queries.md`](data-model-and-queries.md) for schema
   discovery and safe, reusable SOQL examples.
+- Read [`sharing-and-access.md`](sharing-and-access.md) for Contract sharing, the
+  Contract-only permission-set and Restriction Rule controls, and their limits.
+- Read [`contract-record-behaviors.md`](contract-record-behaviors.md) for
+  `ContractContactRole`, e-signature status mapping and the quote-to-contract start date.

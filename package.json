@@ -7,24 +7,25 @@
   "scripts": {
     "test": "sfdx-lwc-jest",
     "test:watch": "sfdx-lwc-jest --watch",
-    "test:coverage": "sfdx-lwc-jest --coverage",
+    "test:coverage": "sfdx-lwc-jest --coverage -- --no-cache",
     "prettier": "prettier --write \"**/*.{cls,cmp,component,css,html,js,json,page,trigger,yaml,yml}\"",
     "prettier:verify": "prettier --check \"**/*.{cls,cmp,component,css,html,js,json,page,trigger,yaml,yml}\"",
     "lint": "eslint \"force-app/**/lwc/**/*.js\" \"unpackaged/**/lwc/**/*.js\"",
     "lint:fix": "eslint \"force-app/**/lwc/**/*.js\" \"unpackaged/**/lwc/**/*.js\" --fix"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "devDependencies": {
     "@salesforce/eslint-config-lwc": "^4.1.2",
-    "@salesforce/sfdx-lwc-jest": "^7.1.2",
+    "@salesforce/sfdx-lwc-jest": "^8.0.2",
     "eslint": "^9.39.4",
-    "globals": "^17.13.0",
-    "prettier": "^3.9.10",
-    "prettier-plugin-apex": "^2.3.0"
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
+    "prettier-plugin-apex": "^2.4.0"
   },
   "overrides": {
-    "@babel/core": "^7.29.6"
+    "@babel/core": "^7.29.6",
+    "minimatch@>=7.0.0 <11.0.1": "^11.0.1"
   }
 }

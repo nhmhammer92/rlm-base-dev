@@ -1,7 +1,7 @@
 ---
 mode: master
 area: "Salesforce Pricing"
-file_version: 0.1
+document_version: 0.1
 status: draft
 last_updated: 2026-05-06
 authors:
@@ -17,7 +17,6 @@ sources:
   - "docs/enablement/master/qb-scenario-reference.md — canonical QB scenario reference"
   - ".cursor/skills/release-enablement/authoring-patterns.md — Patterns 9 (Scenario Threading) + 10 (Version-Aware Section Metadata)"
   - "docs/salesforce/260/revenue-cloud-spring-26-2026-01-15.pdf — Spring '26 master Help PDF"
-  - "docs/salesforce/260/solution-overview-spring-26.pdf — internal Solution Overview deck"
   - "docs/enablement/{248,252,254,256,258}/ — read-only historical exercises (carry-forward source material)"
 sections:
   - {id: pricing-overview, introduced: foundational, available: all, scenario_step: "Pricing Foundation 1"}
@@ -51,12 +50,11 @@ sections:
 
 **Workshop format · Living document** · Version 0.1 (draft), 2026-05-06
 
-> **About this exercise:** This is the **master Pricing exercise** — designed for in-person enablement sessions and self-paced workshops. It progresses through Salesforce Pricing concepts in a logical narrative arc, anchored to the **Infinitech cloud deal** workshop scenario. Foundational and release-specific content live together; per-release extracts (e.g., `docs/enablement/260/`) are filtered views of this master.
+> **About this exercise:** This is the **master Pricing exercise** — designed for in-person enablement sessions and self-paced workshops. It progresses through Salesforce Pricing concepts in a logical narrative arc, anchored to the **Infinitech cloud deal** workshop scenario. Foundational and release-specific content live together; per-release extracts (`docs/enablement/{version}/`) are filtered views of this master.
 >
 > **Reading paths:**
 > - **Workshop attendees:** read top to bottom. Each Part builds on the previous.
 > - **Specific feature lookup:** jump to a section. Each is self-contained but cross-references prior parts when foundational concepts apply.
-> - **Per-release training:** see `docs/enablement/260/260-salesforce-pricing-hands-on.md` (auto-extracted) for 260-only content.
 
 ---
 
@@ -111,7 +109,7 @@ The engine is **procedure-driven**: instead of a single "calculate price" rule, 
 
 A **Price Book** (`Pricebook2`) is a catalog of prices. Each price book has many **Price Book Entries** (`PricebookEntry`), one per Product × Selling Model × Currency combination.
 
-QB orgs ship with the **Standard Price Book** (the default and only price book in QB) and **114 PricebookEntry records** spanning the QB catalog × applicable selling models. The catalog supports 9 selling models, so a single product like QB-API has multiple entries (one per Term-Defined frequency, one per Evergreen frequency, etc.).
+QB orgs ship with the **Standard Price Book** (the default and only price book in QB) and **114 PricebookEntry records** spanning the QB catalog × applicable selling models. The catalog supports 10 selling models, so a single product like QB-API has multiple entries (one per Term-Defined frequency, one per Evergreen frequency, etc.).
 
 **Walkthrough — Inspect Infinitech-relevant pricing entries:**
 
@@ -120,7 +118,7 @@ QB orgs ship with the **Standard Price Book** (the default and only price book i
 3. View the related **Price Book Entries** list. Filter for `QB-API` to see all the entries.
 4. You'll see entries for Term Annual, Term Monthly, Evergreen Annual, etc., each with a UnitPrice. The Term Annual entry is the one that matters for Infinitech's standard 3-year deal.
 
-**Cost Books** (`CostBook`) track internal costs and are linked to Price Books via the `CostBook2.CostBookId` field. QB doesn't load cost data by default — `CostBookEntry` is `excluded: true` in the data plan — but the schema is in place for customers who want to track internal margins.
+**Cost Books** (`CostBook`) track internal costs and are linked to Price Books via the `Pricebook2.CostBookId` field. The QuantumBit pricing plan loads a cost book and its `CostBookEntry` rows (`datasets/sfdmu/qb/en-US/qb-pricing/`), and the default pricing procedure turns them into line cost and margin (`.cursor/skills/pricing-setup/scenarios/cost-and-margin.md`).
 
 ---
 
@@ -152,7 +150,7 @@ A **Pricing Procedure** is an ordered sequence of **Pricing Elements**, each of 
 
 > **Version:** introduced foundational · available all · *Scenario step: Pricing Foundation 4*
 
-The QB org provisions **9 Selling Models** that define how pricing relates to time:
+The QB org provisions **10 Selling Models** that define how pricing relates to time:
 
 | Selling Model | Type | Effect on price |
 |---|---|---|
@@ -161,6 +159,7 @@ The QB org provisions **9 Selling Models** that define how pricing relates to ti
 | Term Monthly | TermDefined | Monthly price × term length |
 | Term Based - Quarterly | TermDefined | Per-quarter price |
 | Term Based - Semi-Annual | TermDefined | Per-half-year price |
+| Term Weekly | TermDefined | Per-week price (sold on QuantumBit Subscription as the weekly billing example) |
 | Evergreen Annual | Evergreen | Annual price, no defined end date |
 | Evergreen Monthly | Evergreen | Monthly price, no defined end date |
 | Evergreen - Quarterly | Evergreen | Quarterly price, no defined end date |
@@ -410,8 +409,6 @@ This formula multiplies `ItemListPrice__c` by `ItemPremium__c / 10000` (basis-po
 
 **Workshop discussion:** when you nest IF statements (e.g., to model a 4-tier discount ladder), readability matters. The Formula element supports nesting but the cleanest customer-deal stories often combine IF with the Multi-Formula element from Section 13 — IF for branching logic, Multi-Formula for parallel calculations.
 
-📹 **Demo:** *"If Else Formula, Auto-numbering demo"* (combined demo with Section 22 Auto-Numbered Element Names).
-
 ---
 
 # Part 6: Multi-Level / Hierarchical Pricing — anchored to QB-QRack-750
@@ -472,8 +469,6 @@ For Infinitech: configure a QRack-750 server with multiple SSDs, CPUs, and Cooli
 
 **Try it:** add Infinitech's QRack-750 line with multiple components. Run pricing. Open the Pricing Waterfall and observe ascending rollups at each level of the bundle hierarchy.
 
-📹 **Demo:** *"Price Propagation Demo"* (Solution Overview).
-
 ## Section 16: Pricing Propagation Preview — Design-Time Tooling {#propagation-preview}
 
 > **Version:** introduced 260 (Spring '26) · available 260+ · *Scenario step: Propagation 2* · ✨ **New in 260**
@@ -487,8 +482,6 @@ The **Pricing Propagation Preview** is the **design-time tool** for configuring 
 For workshop attendees: the Preview lets you build the propagation rules iteratively and see the structural map before running pricing on real quote data. This reduces trial-and-error during initial setup.
 
 **Walkthrough sequence:** the configuration steps in Section 15 ARE the Preview UI in action. Run them in your dev/sandbox first; preview the result; iterate; then activate.
-
-📹 **Demo:** included in *"Price Propagation Demo"*.
 
 ---
 
@@ -516,7 +509,7 @@ For workshop attendees: the Preview lets you build the propagation rules iterati
 
 # Part 8: Promotions (Beta — 260)
 
-## Section 18: Promotions in Agentforce Revenue Management {#promotions}
+## Section 18: Promotions in Revenue Cloud {#promotions}
 
 > **Version:** introduced 260 (Spring '26) · available 260+ · tier: **Beta** · *Scenario step: Promotions 1* · ✨ **New in 260**
 
@@ -543,8 +536,6 @@ For workshop attendees: the Preview lets you build the propagation rules iterati
 A "Q4 Cloud Migration Promotion" might offer 10% off all `QB-COMPLETE` bundles purchased before December. When Infinitech's quote is in Q4, the pricing procedure detects the active promotion and applies it. If Infinitech later amends the deal:
 - With **Last Transaction Price** as source → the 10% promotion is preserved
 - With **List Price** as source → re-evaluation against current eligible promotions (no Q4 promotion if the amendment is in January)
-
-📹 **Demo:** *"Promotions Demo"* (Solution Overview).
 
 ---
 
@@ -622,8 +613,6 @@ The auto-generated name flows through to:
 - Pricing procedure designer
 - Revenue Cloud Operations Console
 - Pricing API execution logs
-
-📹 **Demo:** *"If Else Formula, Auto-numbering demo"* (combined with Section 14).
 
 ## Section 23: Price History Tracking {#price-history}
 
@@ -713,8 +702,7 @@ Infinitech is signing a 3-year deal across 3 environments (Pre-Prod, Prod, Gov).
 
 1. **Sections referencing prior-release PDFs** — currently the carry-forward sections (252, 254, 256, 258 features) summarize the *behavior* and link to the prior PDF for full configuration steps. Is that the right depth, or should master sections also include full step-by-step walkthroughs (which makes the master file ~3× longer)?
 2. **Synthesis exercise scope** — currently it stitches together every prior section. Workshop time may not allow that breadth. Should there be **two** synthesis exercises (a 2-hour scoped one and a 6-hour comprehensive one)?
-3. **Per-section visual guidance** — many sections benefit from screenshots. The master format should specify where these go (inline images vs. linked Highspot deck reference).
-4. **Demo URLs** — three confirmed demos (Price Propagation, Promotions, IF/Auto-numbering). Need actual URLs.
-5. **Pre-built starting Opportunity / Quote** — for workshop attendees, having a starter Quote saves 15 minutes of catalog navigation. See QB Scenario Reference Gap #2.
-6. **CML constraint behavior on QB-COMPLETE** — Section 14 (IF/Else) and Section 15 (Price Propagation) walkthrough on QB-COMPLETE assume valid configurations. Cross-area to Configurator master exercise for constraint-violation walkthroughs.
-7. **Exercise length / pacing** — first read-through suggests 4–6 hours of workshop content. Confirm with author whether to split into Part A (Foundations + Adjustments + Multi-Output) and Part B (Custom Logic + Propagation + Operations).
+3. **Per-section visual guidance** — many sections benefit from screenshots. The master format should specify where these go (inline images vs. linked slide reference).
+4. **Pre-built starting Opportunity / Quote** — for workshop attendees, having a starter Quote saves 15 minutes of catalog navigation. See QB Scenario Reference Gap #2.
+5. **CML constraint behavior on QB-COMPLETE** — Section 14 (IF/Else) and Section 15 (Price Propagation) walkthrough on QB-COMPLETE assume valid configurations. Cross-area to Configurator master exercise for constraint-violation walkthroughs.
+6. **Exercise length / pacing** — first read-through suggests 4–6 hours of workshop content. Confirm with author whether to split into Part A (Foundations + Adjustments + Multi-Output) and Part B (Custom Logic + Propagation + Operations).

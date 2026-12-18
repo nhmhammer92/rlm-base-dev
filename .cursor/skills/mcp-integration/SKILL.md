@@ -9,6 +9,11 @@ description: >-
   an org has, how to stand them up or connect a client, why a gateway call returns 401,
   why the clone invocable needs a 264 org, why an MCP artifact is a Tooling API record
   instead of metadata, or when a server or tool is missing after a rebuild.
+metadata:
+  area: builds
+  title: "MCP Integration"
+  router: "Stand up / inspect / debug the MCP surface on an org (hosted + custom servers, ECA, proxy)"
+  writes_org: "true"
 ---
 
 # MCP Integration
@@ -23,7 +28,7 @@ Gateway-endpoint research credit: Sam Check (`feature/mcp-servers`).
 ## Quick Rules
 
 1. **`cci flow run prepare_mcp --org <alias>` stands up the whole org-side surface.**
-   It is step 36 of `prepare_rlm_org` (37 steps; `stamp_git_commit` follows),
+   It is step 36 of `prepare_rlm_org` (37 steps, numbered 1-38; `stamp_git_commit` and `wait_for_org_readiness` follow),
    gated on the `mcp` feature flag, which defaults to **off**: the hosted `revenue-cloud`
    server needs the RevMCP pilot permission, which not every org shape has, and the flow
    cannot finish the job, because each person still runs their own browser OAuth login.
@@ -67,7 +72,7 @@ Gateway-endpoint research credit: Sam Check (`feature/mcp-servers`).
    the flag off does not delete a custom server an earlier build created.
 9. **A rebuilt org keeps only what is in source.** Activations are org records. A server
    switched on by hand in Setup is gone at the next rebuild unless it is in
-   `CORE_HOSTED` or `PLATFORM_HOSTED` in `tasks/rlm_mcp.py`.
+   `CORE_HOSTED`, `CORE_HOSTED_PRE_264` or `PLATFORM_HOSTED` in `tasks/rlm_mcp.py`.
 
 ## DO NOT
 
@@ -77,7 +82,7 @@ Gateway-endpoint research credit: Sam Check (`feature/mcp-servers`).
 2. **DO NOT** treat `cloneSalesTransaction` as complete when it returns. It may return a
    tracker id, and then the clone is *not* complete; `isAsync` says which.
 3. **DO NOT** hand-activate a server in Setup and consider it done. Add it to
-   `CORE_HOSTED` (or `PLATFORM_HOSTED`) in the same change, or it dies at the next
+   the list `core_hosted()` returns for that release (`CORE_HOSTED` or `CORE_HOSTED_PRE_264`), or to `PLATFORM_HOSTED`, in the same change, or it dies at the next
    rebuild. `-o operation list` flags anything unmanaged.
 4. **DO NOT** give a hosted server's namespaced `DeveloperName` form to a **custom**
    server's `McpServerAccess`. For a custom server, `McpServerAccess.DeveloperName` must
@@ -138,7 +143,7 @@ cci task run configure_mcp_servers --org <cci-alias> -o platform_servers True
 cci flow run prepare_mcp --org <cci-alias>
 
 # Custom server only: the flow assigns the clone permission set to the running user. Each other MCP user:
-sf org assign permset --name RLM_McpSalesTransactions --on-behalf-of <username> --target-org <sf-alias>
+sf org assign permset --name RLM_McpSalesTransactions --on-behalf-of <username> --target-org <sf_alias_or_username>
 
 # Client side, from this repo:
 eval "$(python3 scripts/mcp/mcp_org.py env <sf-alias>)"   # RLM_MCP_ORG / RLM_MCP_ECA / ...
@@ -204,29 +209,59 @@ callbacks. Add others only for clients actually used.
 
 ```bash
 # Audit an org without changing it. Flags servers activated by hand.
-cci task run configure_mcp_servers --org <cci-alias> -o operation list
+cci task run configure_mcp_servers --org <cci_alias> -o operation list
 
 # Raw org state
 sf data query -q "SELECT DeveloperName, MasterLabel, Active FROM McpServerAccess" \
-  --target-org <sf-alias> --use-tooling-api
+  --target-org <sf_alias_or_username> --use-tooling-api
 sf data query -q "SELECT ToolName, McpServerId FROM McpServerToolDefinition" \
-  --target-org <sf-alias> --use-tooling-api
+  --target-org <sf_alias_or_username> --use-tooling-api
 
-# ECA OAuth scopes — mcp_api and refresh_token are the ones that matter
-sf data query -q "SELECT DeveloperName, OauthScopesMCP_API, OauthScopesREFRESH_TOKEN \
-  FROM ExtlClntAppOauthSettings" --target-org <sf-alias>
+# ECA OAuth scopes: retrieve the settings outside the repo and read commaSeparatedOauthScopes
+sf project retrieve start --metadata ExtlClntAppOauthSettings:RLM_McpClient_oauth \
+  --target-org <sf_alias_or_username> --target-metadata-dir <tmp> --unzip
 ```
 
 `configure_mcp_servers` fails fast with a legible message when the org has no
 `McpServerDefinition` entity at all, which means it lacks the MCP feature.
 
+### Org read-back
+
+A task that exits 0 is not the check: an identifier the org cannot resolve is a warning, and the
+task then removes that tool and serves the rest. Wait for: none (synchronous). Use the SF alias
+(`--target-org <sf_alias_or_username>`) with `sf`, and the CCI alias (`--org <cci_alias>`) with `cci`.
+
+- **Servers, tools and bindings** (`configure_mcp_servers`, `prepare_mcp`). Run
+  `cci task run configure_mcp_servers --org <cci_alias> -o operation list` with the same
+  `-o platform_servers` and `-o custom_server` values as the write (it writes nothing). Expect every
+  server you meant to activate listed `active=True`, none `UNMANAGED`, no "Missing ... expected
+  server" warning (the `list` run warns "Missing ... expected server" for an absent hosted server
+  and cannot say whether the org refuses it: only a write run logs `NOT OFFERED`, so a hosted server
+  that stays missing is "unverified" until the ensure run reports it), and under the custom server both
+  tools, none `NO BINDING`. The list omits `Operation`, so also query
+  `sf data query --use-tooling-api -q "SELECT ToolId, ApiSource, ApiIdentifier, Operation FROM McpServerToolApiDefinition" --target-org <sf_alias_or_username>`
+  and compare with `CUSTOM_TOOLS` in `tasks/rlm_mcp.py`: exactly `CONNECT revenue-transactionmanagement
+  placeSalesTransaction` and `CLASSIC /actions/custom/apex/RLM_CloneSalesTransaction RLM_CloneSalesTransaction`,
+  one binding per tool and no `industries-revenue` leftover. Missing tools or duplicate rows show as a count
+  other than the two tools. A tool the task dropped for an unresolved identifier logged a warning:
+  read it.
+- **Deploys and assignments** (`deploy_post_mcp`, `deploy_post_mcp_custom`, `sf org assign permset`).
+  `SELECT Id, DeveloperName FROM McpServerDefinition WHERE DeveloperName = 'RLMSalesTransactions'` (Tooling API) and
+  `SELECT Id, Name FROM ApexClass WHERE Name = 'RLM_CloneSalesTransaction'` return one row each, the
+  second only for the custom server; the `RLM_McpClient_oauth.ecaOauth` retrieved under `<tmp>` lists `commaSeparatedOauthScopes` equal to the shipped
+  file (`Api, RefreshToken, SFApiPlatform, MCP`), or label the scopes "unverified: human must read back";
+  `SELECT Assignee.Username FROM PermissionSetAssignment WHERE PermissionSet.Name = 'RLM_McpSalesTransactions'`
+  lists each user you assigned.
+- **Gateway behaviour** (`tools/list` returns the tools, a call succeeds): not readable from the task
+  or these queries. It needs a signed-in client; report it as unverified: human must read back.
+
 ## Verification Status
 
-**`RLM_CloneSalesTransaction` passes its tests, 6/6, on storm-LATEST (264, 2026-10-17).**
+**`RLM_CloneSalesTransaction` passes its tests, 6/6, on a 264 demo org (2026-10-17).**
 `RunSpecifiedTests` on the deploy ran 0 tests there, so they were run separately with
 `sf apex run test`.
 
-- `configure_mcp_servers` on storm-LATEST created the `RLMSalesTransactions` server, both
+- `configure_mcp_servers` on that org created the `RLMSalesTransactions` server, both
   tools, both bindings and the access row, and the gateway's `tools/list` on
   `.../d/<prefix>/custom/RLMSalesTransactions` returned both tools. `tools/call` on
   `placeSalesTransaction` was not run (it writes a transaction).
@@ -261,9 +296,48 @@ sf data query -q "SELECT DeveloperName, OauthScopesMCP_API, OauthScopesREFRESH_T
   `.mcp.json` HTTP entry is tested; Claude Code's own OAuth (metadata discovery, the
   `mcp_api` scope, a public client) against the gateway has not been run. The verified
   client path is the proxy, with the custom server on.
+- **A hosted server the org is not offered is reported, not fatal.** The platform refuses a
+  registered one the org is not entitled to (`FUNCTIONALITY_NOT_ENABLED`, "isn't available
+  to your org") and reads a `McpServerAccess` name it does not register as a custom server
+  (`McpServerId is required for custom server access records`), which fails the task.
+  [Repo: tasks/rlm_mcp.py] [Core: McpServerAccessFunctions, McpServiceImpl, ServerKey, 264]
+  `configure_mcp_servers` lists the not-entitled ones under "NOT OFFERED on this org", configures the
+  others and exits 0; any other rejection still fails. Reactivating a disabled record
+  treats the same marks the same way. [Repo: tasks/rlm_mcp.py] Whether the platform refuses
+  a reactivation with those marks is not measured. [inferred] `-o operation list` writes nothing, so it cannot tell a refused
+  server from one not yet created: it names a missing hosted server as possibly not
+  offered, and the default run settles which. [Repo: tasks/rlm_mcp.py] The registered standard names are
+  `<apiDomainName>_<serverName>`: `revenue_revenue_cloud` (domain `revenue` on 264),
+  `industries_revenue_cloud_billing`, `industries_revenue_configurator`.
+  [Core: RevCloudServer.java, RevCloudBillingMcpServer.java] On 262 revenue-cloud is taken
+  to register under domain `industries`. [inferred] [Open: create the industries_revenue_cloud
+  access record on a 262 org and confirm it is accepted, not read as a custom server] A fresh 264 scratch org
+  rejects all three registered names with FUNCTIONALITY_NOT_ENABLED "This MCP server doesn't
+  exist or isn't available to your org" and a wrong name with "McpServerId is required".
+  [Measured: 2026-11-28, 264, fresh scratch org] The rejection text does not show which check
+  fired. [Measured: 2026-11-28, 264, fresh scratch org] The rejection is read to come from
+  org-access gates, for example `orgHasRevMCP` and `orgHasBillingMCP`.
+  [Core: McpServerAccessFunctions, 264] The 264 Help, developer-guide and
+  release-note snapshots carry no MCP content. [Measured: 2026-11-28, case-insensitive
+  `rg "mcp|model context protocol" docs/salesforce/264/`, 0 matches] [Open: which org permission or preference opens `orgHasRevMCP` and
+  `orgHasBillingMCP`; settle by reading those checks in core and enabling it on a scratch org]
+- Upgraded orgs: lookup is by `DeveloperName`, so a 262 org upgraded to 264 keeps its old
+  `industries_revenue_cloud` record and the default run creates `revenue_revenue_cloud`
+  beside it. `-o operation list` labels the old record "pre-264 name; superseded by
+  revenue_revenue_cloud". [Repo: tasks/rlm_mcp.py]
+- [Open: gateway path of revenue-cloud on 264. Client tooling keeps `industries/revenue-cloud`
+  (`HOSTED_SERVER` in `scripts/mcp/mcp_org.py`), verified only 2026-10-17 with no release
+  named; if the path follows the registered domain it is `revenue/revenue-cloud`. Settle on a
+  264 org with RevMCP: activate `revenue_revenue_cloud`, then call
+  `https://api.salesforce.com/platform/mcp/v1/d/<My Domain prefix>/revenue/revenue-cloud` and
+  `.../industries/revenue-cloud` with a bearer token and compare status codes (401/200 vs 404);
+  change `HOSTED_SERVER` and the README to the one that answers.]
 - Pre-264 orgs: the `_preflight_custom` check refuses before any write, `dry_run`
   included, because the 68.0 class cannot exist there. Pass `-o custom_server False`
-  to configure only the hosted servers.
+  to configure only the hosted servers, and `-o api_version <n>` for the org's release:
+  the task registers `industries_revenue_cloud` below 68.0 and `revenue_revenue_cloud` at
+  68.0 and above (`core_hosted` in `tasks/rlm_mcp.py`). [Repo: tasks/rlm_mcp.py] The
+  pre-264 name is not read from 262 source or measured on a pre-264 org. [inferred]
 
 The class does not compile until `RevenueManagementSettings.enableCoreCPQ` and
 `enableTransactionCloning` are **on** — `ConnectApi.CloneSalesTransactionConnect` is
@@ -294,8 +368,8 @@ false and produced the `Type is not visible` diagnosis above.
 `enableScaleAttributes` is declared in `config/project-scratch-def.json`, 14 files under
 `orgs/`, and `unpackaged/pre/1_settings/RevenueManagement.settings-meta.xml`. Deploying
 that last file to a 264 org fails with the same parse error, so **build step 1 is exposed
-too** — `cleanup_settings_for_dev` does not strip this field. A 262-built org such as
-`laulima26` is unaffected and does not carry the field in its retrieved settings at all,
+too** — `cleanup_settings_for_dev` does not strip this field. The one 262-built org
+checked is unaffected and does not carry the field in its retrieved settings at all,
 consistent with 264 having dropped it. This is a 264-cutover item, not an MCP one; it is
 recorded here because it is what the MCP Apex failure turned out to be.
 

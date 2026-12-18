@@ -65,7 +65,8 @@ The encoding allows `section-count` greater than 1 and the parser reads each sec
 ## Where operators
 
 Conditions are checked per line, in index order, ANDed; the first false stops the
-check. A condition whose field is absent from the line is skipped. On aggregate lines every comparison (not `isNull`/`isNotNull`) on a present-but-null value throws. [Core]
+check, so later conditions are not evaluated once one fails: put the cheapest or most selective first
+[Platform behaviour, traced; the same condition check is also called from a roll-up/propagation path with null handling on (which caller was not traced; Aggregate's Roll Up applies no Where), so the null throw below applies to direct line evaluation]. A condition whose field is absent from the line is skipped. On aggregate lines every comparison (not `isNull`/`isNotNull`) on a present-but-null value throws. [Core]
 
 | Operator | Meaning / types | Quirk |
 |---|---|---|
@@ -94,9 +95,25 @@ satisfying it do; others keep their current output-tag value. Ignored for Roll U
 3. For each node, output = function over (own value of the aggregated tag + each direct child's value of the aggregated tag), nulls skipped. Children run first, but the parent reads the children's aggregated tag, not their output tag, so grandchildren do not flow up unless the output tag is the same tag as the aggregated tag.
 4. A node with no non-null values is left unset. Lines whose parent is not found and that are not roots are never rolled up.
 
+## Roll-up recipes (bundle totals)
+
+Both measured in copies of the default procedure, placed after the line total step and before the header discount groups [Measured: 2026-12-16, 264.15.3 (USA1016), ent-r1 harness build].
+
+**Subtree total on each parent, descendants only on the root (a summary variable).** A plain `SUM(net total)` into another tag loses grandchildren on a three-level bundle (right for one level). Use a custom Currency tag X mapped to a custom quote line field:
+1. List group on root lines (parent tag null): Formula sets X to 0. Without it the root's persisted X is read back and summed again, adding the descendant total again on every reprice.
+2. List group on child lines (parent tag not null): assign the line net total to X.
+3. Roll Up SUM(X) into X, Parent Product = the parent-line tag. The root holds the descendants-only total (its X was reset to 0); a nested parent also holds its own net total, because the roll-up adds each node's own value [Platform behaviour, traced]. Stable across reprices.
+Caveats: X is blank after a one-call API place until the first reprice; unpriced and fully discounted children price as 0, not null, so they reach the roll-up (no effect on SUM, but MIN, AVG and COUNT change); a second Roll Up reading X compounds its values, so nest deliberately; Where is ignored in Roll Up mode. Reports: the parent-line field is refused in custom report types, so add a formula checkbox on the line (parent line blank) and filter on it to return root lines only.
+
+**Move child prices onto the parent.** Three steps, on positive-quantity new-sale bundles only (step 2 divides by `LineItemQuantity`; leave zero-quantity lifecycle lines, such as an amendment to 0, on the existing pricing path, see [asset-lifecycle-changes](../../asset-lifecycle-changes/SKILL.md)); do not flag the children "Price includes component", price them normally:
+1. Roll Up Price on, Parent Product = the parent-line tag, `SUM(ItemNetTotalPrice)` into `ItemNetTotalPrice` (input = output, so grandchildren pass through intermediate parents).
+2. List group on root lines: Formula `NetUnitPrice = ItemNetTotalPrice / LineItemQuantity`. Required before DDS, which spreads on `NetUnitPrice` and writes back both; without it a header discount rebuilds the parent from its own unit price.
+3. List group on child lines: Formula sets `NetUnitPrice` and `ItemNetTotalPrice` to 0.
+Result: parent = own + all descendants, children 0, quote total equal to the shipped procedure, correct under a percentage header discount, order items carry the same net values. Risks: an Equal spread of an amount header discount gives zeroed children a negative share (use Proportionate); order items keep each child's pre-discount `TotalLineAmount` while net is 0; on a one-call API place the bundle links are not in context, so the move happens on the first reprice; zero-amount child lines reach the order and need hiding in templates.
+
 ## Placement and ordering
 
-- Place after Derived Price, with a Where condition that targets only contributing lines. Shipped steps use `DerivedPricingAttribute isNotNull` + `DerivedPricingAttribute isFalse` plus `<aggregated tag> isNotNull` (and `SalesTransactionItemGroup isNotNull` for GroupBy). [Help][Repo] When Pricing Setting maps `IsDerived`, the engine also drops derived lines from every element but Derived Price in the calculation phase [Core]. Keep the two conditions anyway: Help recommends them and they guard a procedure whose Pricing Setting does not map `IsDerived`.
+- Place after Derived Price, with a Where condition that targets only contributing lines. Shipped steps use `DerivedPricingAttribute isNotNull` + `DerivedPricingAttribute isFalse` plus `<aggregated tag> isNotNull` (and `SalesTransactionItemGroup isNotNull` for GroupBy). [Help][Repo] When Pricing Setting maps `IsDerived`, the engine also drops derived lines from every element but Derived Price in the calculation phase [Core]. Keep the two conditions anyway: Help recommends a Where condition that targets only the contributing lines, and these guard a procedure whose Pricing Setting does not map `IsDerived`.
 - Unlike other elements, aggregates include aborted lines (Stop Pricing marks lines with the same aborted flag; see [Stop Pricing](./stop-pricing.md)), skipped delta lines and inclusive-pricing lines; ignored and error-state lines are excluded. [Core]
 - After Discount Distribution Service (DDS) only Aggregate or Rounding Values steps may follow [Core]. DDS rewrites `NetUnitPrice` and `ItemNetTotalPrice`, so a SUM above DDS is pre-header-discount. Any other step after DDS, e.g. `FormulaBasedPricing`, is rejected with the DDS message in Troubleshooting. [Core][Repo] Full rules: [../procedure-anatomy-and-ordering.md](../procedure-anatomy-and-ordering.md).
 - Output and GroupBy tags must sit at the same context hierarchy level. [Help]
@@ -109,7 +126,7 @@ satisfying it do; others keep their current output-tag value. Ignored for Roll U
 | Rule | Source |
 |---|---|
 | Aggregated tag and output: Currency or Numeric. | [Core] |
-| Group By tags: Text, Numeric or Currency; maximum 5 (Builder). Duplicate tags: untested. | [Core][inferred] |
+| Group By tags: Text, Numeric or Currency; maximum 5 (Builder). Duplicate tags: [Measured: 2026-11-30, 264, fresh scratch build] saved by Connect POST (the Builder was not tried) with the same tag in two Group By slots; headless pricing was Completed with no error in the overall response (line-level not read), and TotalAmount 1350 and Subtotal `[1350, 1350]` matched the single-tag default (the quote has one line; the two Subtotal entries are the response's list and were not decoded). [Open: the quote had no line groups, so the group-level output was empty; repeat on a grouped quote] | [Core][inferred] for the maximum; [Measured] for duplicates |
 | Maximum 3 Where conditions. | [Core] |
 | Group key = concatenation of Group By tag values with no separator, so values can collide (`1`+`23` equals `12`+`3`). | [Core] |
 | Aggregated tag data type other than Currency or Numeric: no function exists, fails with the null-value error below. | [Core] |
@@ -214,6 +231,18 @@ All use `RollUpPrice=false`. Snapshot only. Discover live:
 | Run fails on `isTrue`/`isFalse`/`equalTo`/`greaterThan` | Null reaches the check | Put `isNotNull` on the same tag first [Core] |
 | `Null Value cannot be aggregated value...` | Null in the aggregated tag, or tag type not Currency/Numeric | Add `isNotNull` Where; use a Currency/Numeric tag [Core] |
 | Parent misses grandchildren | Roll Up reads direct children's aggregated tag | Use the same tag as input and output, or [price-propagation.md](./price-propagation.md) [Core] |
+
+## Stale output when no line matches
+
+An Aggregate Price element with a Where condition writes its output only when at least one line
+matches. With no match it writes nothing, so an output persisted to a custom field keeps its old
+value [Measured: 2026-11-26, 264, ent-sb0 harness build; traced in core 264].
+Recipe: a top-level Assignment of 0 to the output tag before the discount step (and before the
+aggregate), plus a before-save Flow on Quote for a quote emptied of lines (line count 0 and
+field not 0 sets the field to 0). The standard header totals reset only because the platform
+rolls them up. Placement limits, both refused when measured: an Assignment after the discount
+step (only Aggregate or Rounding may follow) and one inside a List Group (the first element of a
+group must be a list filter).
 
 ## Open questions
 - Stored quoting of `condition-K-output-data`: copy from a Builder-saved sample. Write Back key spellings in the Configuration table match core. A second section failing at run time is read from code, not run live.

@@ -1,10 +1,15 @@
 ---
 name: odt-authoring
 description: >-
-  Design, validate, execute, compare, and debug OmniDataTransform (ODT) Extract and
-  Transform mappers. Use for query hierarchies, joins, output JSON, empty results, or
-  malformed arrays; use document-generation for .docx templates and DocumentTemplate
-  lifecycle.
+  Data mappers (OmniDataTransform, ODT) that extract records and transform them to JSON:
+  design, test, compare and debug. Use for query hierarchies, joins, output JSON, empty
+  results, malformed arrays, or an object where a list is expected. Use
+  document-generation for .docx templates and the DocumentTemplate lifecycle.
+metadata:
+  area: transactions
+  title: "ODT Authoring"
+  router: "Author, debug, and validate OmniDataTransform (ODT) mappers"
+  writes_org: "true"
 ---
 
 # OmniDataTransform (ODT) Authoring
@@ -43,6 +48,11 @@ DocumentTemplate lifecycle, token rendering, or final output verification.
   `InputObjectQuerySequence` value — queries define hierarchy; mappings define fields.
 - **DO NOT** skip `OutputObjectName` on any item — the engine silently drops items
   without it rather than erroring.
+- **DO NOT** read an admin's successful generation as proof that a persona can generate. A cold
+  ODT is loaded as the generating user, and a user without Omnistudio runtime access gets a
+  Success with an empty PDF. An admin run warms the cache and hides this; editing the ODT record
+  drops it. Test the persona first, on a cold cache
+  (`document-generation/quote-line-attributes-and-rep-access.md`).
 - **DO NOT** create depth-uneven hierarchies (sibling branches at different depths) —
   the engine flattens them unpredictably. See the depth-uniformity rule in
   `document-generation/extract-engine-reference.md`.
@@ -51,12 +61,33 @@ DocumentTemplate lifecycle, token rendering, or final output verification.
 
 After creating or editing an ODT:
 
-1. `python scripts/docgen/docgen_odt_validate.py <name> --org <alias>` — catches
+1. `python scripts/docgen/docgen_odt_validate.py <name> --org <sf_alias_or_username>` — catches
    null fields, duplicate sequences, dot-notation misuse
-2. `python scripts/docgen/docgen_odt_inspect_hierarchy.py <name> --org <alias>` —
+2. `python scripts/docgen/docgen_odt_inspect_hierarchy.py <name> --org <sf_alias_or_username>` —
    visualizes hierarchy tree, validates depth uniformity
-3. `python scripts/docgen/docgen_odt_execute.py <name> --record-id <id> --org <alias>` —
+3. `python scripts/docgen/docgen_odt_execute.py <name> --record-id <id> --org <sf_alias_or_username>` —
    runs Extract against live data; confirms output shape
+
+### Org read-back
+
+`docgen_odt_create.py` and any REST edit write an `OmniDataTransform` and its items one call at a
+time; "Done: N created" and exit 0 are not the check. Wait for: none (synchronous); after an item
+edit, re-toggle `IsActive` first (`document-generation/data-mapper-authoring.md`). Query with
+`sf data query --target-org <sf_alias_or_username>`:
+
+- **ODT and items.** `SELECT Id, Name, Type, IsActive FROM OmniDataTransform WHERE Name = '<name>'`
+  returns exactly one row (a rerun of create makes a second ODT of the same Name), with the spec's
+  `Type` and `IsActive`. `SELECT COUNT() FROM OmniDataTransformItem WHERE OmniDataTransformationId = '<odt id>'`
+  equals the number of spec `items` (fewer is a failed item; more is a rerun duplicate). Then
+  `SELECT InputFieldName, OutputFieldName, InputObjectName, OutputObjectName, FilterGroup, FilterOperator, FilterValue, InputObjectQuerySequence, OutputCreationSequence, OutputFieldFormat, FormulaExpression, FormulaConverted FROM OmniDataTransformItem WHERE OmniDataTransformationId = '<odt id>'`
+  and compare each row with the effective spec, not the file as written: `docgen_odt_create.py` forces
+  `OutputCreationSequence` to 1 on `field_mapping`, `passthrough` and `object_output` items and, on
+  `object_query` items, warns that a bare-literal `FilterValue` (no single quotes) is silently ignored, so a stored value that differs from the file may be the tool's doing
+  and an ignored filter shows as no WHERE condition. A formula row with a null `FormulaConverted` used an
+  unsupported function. `docgen_odt_validate.py` reads the same stored items but checks them against
+  the rules above, not against the spec, so it does not replace this comparison.
+- **Output shape.** `docgen_odt_execute.py` against a real record is the only check that the stored ODT
+  extracts what the template needs; a passing validate does not show it.
 
 ## Canonical ODT Scripts
 
@@ -75,6 +106,8 @@ python scripts/docgen/docgen_odt_inspect_hierarchy.py RLMQuoteProposalExtract --
 - `document-generation/data-mapper-authoring.md` — programmatic ODT creation via
   REST API, cloning patterns, shell escaping pitfalls
 - `document-generation/dynamic-images.md` — dynamic image rendering contract
+- `document-generation/quote-line-attributes-and-rep-access.md` — extracting the virtual
+  `QuoteLineItemAttribute` object, picklist labels, and why a rep's output is blank
 
 ## Examples
 

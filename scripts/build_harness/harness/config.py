@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import json
 import os
 import re
 import shutil
@@ -11,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
-from scripts.build_harness.harness.io import ensure_dir
+from scripts.build_harness.harness.io import ensure_dir, load_json
 
 # Repo-root anchored paths shared by both the CLI (`harness.py`) and the TUI
 # runner. Kept here (rather than in the CLI script) so the TUI can import them
@@ -20,6 +21,13 @@ ROOT = Path(__file__).resolve().parents[3]
 CCI_FILE = ROOT / "cumulusci.yml"
 DEFAULT_SCENARIOS_FILE = ROOT / "scripts" / "build_harness" / "scenarios.json"
 DEFAULT_OUTPUT_ROOT = ROOT / ".harness" / "runs"
+
+# The flow a scenario runs: the full build, or the repairs an org needs after it is
+# created from a scratch org snapshot (`run --snapshot`).
+BUILD_FLOW = "prepare_rlm_org"
+SNAPSHOT_FLOW = "prepare_snapshot_org"
+# Written into the workspace root; the scenario's org shape points at it.
+SNAPSHOT_DEFINITION_FILENAME = "snapshot-scratch-def.json"
 
 
 @dataclass
@@ -48,11 +56,14 @@ def load_default_flags(cci: Dict[str, Any]) -> Dict[str, Any]:
     return custom
 
 
-def load_prepare_steps(cci: Dict[str, Any]) -> List[Step]:
-    flow = cci.get("flows", {}).get("prepare_rlm_org", {})
+def load_prepare_steps(cci: Dict[str, Any], flow_name: str = BUILD_FLOW) -> List[Step]:
+    flow = cci.get("flows", {}).get(flow_name, {})
     steps = flow.get("steps", {})
     if not isinstance(steps, dict):
-        raise ValueError("flows.prepare_rlm_org.steps missing or invalid")
+        raise ValueError(f"flows.{flow_name}.steps missing or invalid")
+    if not steps and flow_name == SNAPSHOT_FLOW:
+        # An empty list would report an unrepaired snapshot org as a success.
+        raise ValueError(f"flows.{flow_name} has no steps")
 
     parsed: List[Step] = []
     for raw_number, raw_step in steps.items():
@@ -216,12 +227,17 @@ _SCENARIO_CCI_BANNER = (
     "# .harness/ (.harness/runs/<run-id>/... for the CLI, .harness/tui-runs/...\n"
     "# for the TUI), at scenarios/<scenario-id>/cci_project/. The workspace is\n"
     "# removed when the run completes successfully and retained on failure (and\n"
-    "# for resumable runs) so the artifacts can be inspected.\n"
+    "# for resumable runs) so the artifacts can be inspected. Robot output\n"
+    "# (robot/rlm-base/results) is a link to robot_results/ beside this\n"
+    "# workspace. The CLI always keeps it; the TUI keeps it unless the build\n"
+    "# succeeds.\n"
     "#\n"
     "# Differences from the source cumulusci.yml that are EXPECTED:\n"
     "# - YAML anchors (&name / *name) are inlined as their resolved values.\n"
     "# - Comments are stripped.\n"
     "# - project.custom is replaced wholesale with the scenario's effective_flags.\n"
+    "# - In a `run --snapshot` workspace, the scenario's org shape points at the\n"
+    "#   generated snapshot-scratch-def.json.\n"
     "# These are parse-time-only effects of regenerating from a Python dict and\n"
     "# do not change the values that CCI loads at runtime. For the source of\n"
     "# truth (with comments and anchors), edit the repo-root cumulusci.yml.\n"
@@ -229,17 +245,73 @@ _SCENARIO_CCI_BANNER = (
 )
 
 
+# Every Robot-backed CCI task writes to ``<project root>/robot/rlm-base/results``
+# (the ``outputdir`` option in cumulusci.yml and each wrapper's
+# DEFAULT_OUTPUT_DIR). When ``robot/`` was a symlink to the shared repo, two
+# concurrent harness runs wrote the same output.xml, which corrupted it and
+# failed the step with exit 252 although its tests had passed.
+ROBOT_RESULTS_RELPATH = Path("rlm-base") / "results"
+ROBOT_RESULTS_DIRNAME = "robot_results"
+
+
+def _copy_robot_tree(source: Path, destination: Path, results_dir: Path) -> None:
+    """Copy ``robot/`` into a workspace and give it this run's own results folder.
+
+    The repo's ``robot/rlm-base/results`` (untracked, often 100MB+ of old logs)
+    is not copied. Instead ``destination/rlm-base/results`` is a symlink to
+    ``results_dir``, a sibling of ``cci_project/``, so Robot output is private
+    to the run and outlives ``cleanup_scenario_project_root`` and the clean
+    rebuild on resume. Callers decide whether to keep ``results_dir``.
+    """
+    source_results = source / ROBOT_RESULTS_RELPATH
+
+    def _ignore(directory: str, names: List[str]) -> List[str]:
+        ignored = [name for name in names if name == "__pycache__"]
+        if Path(directory) == source_results.parent and source_results.name in names:
+            ignored.append(source_results.name)
+        return ignored
+
+    shutil.copytree(source, destination, ignore=_ignore)
+    ensure_dir(results_dir)
+    link = destination / ROBOT_RESULTS_RELPATH
+    ensure_dir(link.parent)
+    os.symlink(results_dir, link, target_is_directory=True)
+
+
+def snapshot_scratch_definition(
+    root: Path, base_cci: Dict[str, Any], org_shape: str, snapshot: str
+) -> Dict[str, Any]:
+    """The scratch definition that creates ``org_shape`` from a snapshot.
+
+    The snapshot supplies the edition, features and release, and the platform refuses
+    a definition that also names them. Settings are kept from the shape's own file,
+    because a snapshot does not carry all of them (the Einstein platform and
+    ExperienceBundle metadata switches come back off).
+    """
+    shape = ((base_cci.get("orgs") or {}).get("scratch") or {}).get(org_shape)
+    if not isinstance(shape, dict) or not shape.get("config_file"):
+        raise ValueError(f"orgs.scratch.{org_shape} has no config_file in cumulusci.yml")
+    source = load_json(root / shape["config_file"])
+    definition = {key: source[key] for key in ("orgName", "adminEmail", "settings") if key in source}
+    definition["snapshot"] = snapshot
+    return definition
+
+
 def prepare_scenario_project_root(
     root: Path,
     scenario_dir: Path,
     base_cci: Dict[str, Any],
     effective_flags: Dict[str, Any],
+    org_shape: Optional[str] = None,
+    snapshot: Optional[str] = None,
 ) -> Path:
     """Materialize a per-scenario cci_project workspace.
 
     Every entry in ``root`` is symlinked into the workspace except for
-    ``cumulusci.yml`` (which gets rewritten with this scenario's overrides)
-    and ``scripts/`` (which is *copied* — see comment below). The rewritten
+    ``cumulusci.yml`` (which gets rewritten with this scenario's overrides),
+    ``scripts/`` (which is *copied* — see comment below) and ``robot/``
+    (copied without its results folder, which is pointed at a per-run
+    ``robot_results/`` beside the workspace — see ``_copy_robot_tree``). The rewritten
     ``cumulusci.yml`` carries a banner header so an operator inspecting the
     file inside the per-run workspace (``.harness/runs/...`` for the CLI or
     ``.harness/tui-runs/...`` for the TUI) knows it is generated and where to
@@ -248,6 +320,10 @@ def prepare_scenario_project_root(
     The workspace is rebuilt from a clean directory on every call so that a
     retained ``cci_project/`` from a prior failed/resumable run cannot leak
     stale entries (e.g. files since deleted from the source repo) into this run.
+
+    With ``snapshot``, ``org_shape`` in the workspace's ``cumulusci.yml`` points at a
+    generated definition that creates the org from that snapshot, so CumulusCI creates
+    and tracks it like any other scratch org. The repo's own shape is untouched.
     """
     project_root = scenario_dir / "cci_project"
     # Clean rebuild: nothing in cci_project is run-state — it is regenerated
@@ -260,7 +336,8 @@ def prepare_scenario_project_root(
     ensure_dir(project_root)
 
     for item in root.iterdir():
-        if item.name in {"cumulusci.yml", ".harness"}:
+        # Files the workspace writes itself: a link here would make that write land in the checkout.
+        if item.name in {"cumulusci.yml", ".harness", SNAPSHOT_DEFINITION_FILENAME}:
             continue
         destination = project_root / item.name
         if item.name == "scripts" and item.is_dir():
@@ -268,11 +345,23 @@ def prepare_scenario_project_root(
             # resumed run picks up any script changes made since the prior run.
             shutil.copytree(item, destination)
             continue
+        if item.name == "robot" and item.is_dir():
+            _copy_robot_tree(item, destination, scenario_dir / ROBOT_RESULTS_DIRNAME)
+            continue
         os.symlink(item, destination, target_is_directory=item.is_dir())
 
     cci_override = copy.deepcopy(base_cci)
     project = cci_override.setdefault("project", {})
     project["custom"] = effective_flags
+    if snapshot is not None:
+        definition = snapshot_scratch_definition(root, base_cci, str(org_shape), snapshot)
+        (project_root / SNAPSHOT_DEFINITION_FILENAME).write_text(
+            json.dumps(definition, indent=2) + "\n", encoding="utf-8"
+        )
+        shape = cci_override["orgs"]["scratch"][org_shape]
+        shape["config_file"] = SNAPSHOT_DEFINITION_FILENAME
+        # The org takes the snapshot's release; `--release` would contradict it.
+        shape.pop("release", None)
     with (project_root / "cumulusci.yml").open("w", encoding="utf-8") as handle:
         handle.write(_SCENARIO_CCI_BANNER)
         yaml.safe_dump(cci_override, handle, sort_keys=False)

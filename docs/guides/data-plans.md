@@ -2,8 +2,8 @@
 
 [Home](../../README.md) · [Documentation](../index.md) · [Data-plan skill](../../.cursor/skills/sfdmu-data-plans/SKILL.md)
 
-Run commands from the repository root. Generated validation reports belong in the
-gitignored `.agents/artifacts/` directory.
+Run commands from the repository root. Validation reports are regenerable output:
+write them to a temporary directory and do not commit them.
 
 - [SFDMU plans and validation](#sfdmu-data-plans)
 - [QuantumBit plan catalog](#quantumbit-qb-data-plans)
@@ -17,12 +17,12 @@ Data plans provide the reference data loaded during org setup. This project uses
 > **Requires SFDMU v5.6.4+.** Re-run safety depends on the plan, its orchestration,
 > and the target org's existing data. Read the per-plan README before reloading.
 > `qb-pricing`, `qb-rates`, `qb-rating` and `qb-rating-entitlements` match existing rows
-> and delete nothing, so they reload a built org cleanly (todo 298). Fields locked on
-> Active records (an Active rate card entry accepts only Status) still need a manual step. See [reloading a plan into a live org](../../.cursor/skills/sfdmu-data-plans/SKILL.md#reloading-a-plan-into-a-live-org)
+> and delete nothing, so they reload a built org cleanly. Fields locked on
+> Active records (an Active rate card entry accepts only Status) still need a manual step. See [reloading a plan into a live org](../../.cursor/skills/sfdmu-data-plans/reload-and-status-objects.md#reloading-a-plan-into-a-live-org)
 > for these limitations and [Composite Key Optimizations](../../docs/references/sfdmu-composite-key-optimizations.md)
 > for migration history.
 
-SFDMU data plans are located under `datasets/sfdmu/` and are loaded by the `load_sfdmu_data` task infrastructure. Each plan contains an `export.json` defining the objects, fields, and ordering for SFDMU.
+SFDMU data plans are located under `datasets/sfdmu/` and are loaded by the per-plan `insert_*` tasks (for example `insert_quantumbit_pcm_data`, `insert_q3_pcm_data`), which are built on the `LoadSFDMUData` task class (`tasks/rlm_sfdmu.py`). Each plan contains an `export.json` defining the objects, fields, and ordering for SFDMU.
 
 #### Validating SFDMU Data Plans
 
@@ -40,9 +40,8 @@ python scripts/validate_sfdmu_v5_datasets.py --dataset datasets/sfdmu/qb/en-US/q
 # Validate all QB datasets
 python scripts/validate_sfdmu_v5_datasets.py --dataset datasets/sfdmu/qb
 
-# Generate report file
-mkdir -p .agents/artifacts
-python scripts/validate_sfdmu_v5_datasets.py --output .agents/artifacts/sfdmu-v5-validation-report.md
+# Generate report file (regenerable; do not commit it)
+python scripts/validate_sfdmu_v5_datasets.py --output "${TMPDIR:-/tmp}/sfdmu-v5-validation-report.md"
 ```
 
 **Automatic Fixes:**
@@ -72,9 +71,8 @@ To generate a validation report:
 # Console output
 python scripts/validate_sfdmu_v5_datasets.py
 
-# Save to file
-mkdir -p .agents/artifacts
-python scripts/validate_sfdmu_v5_datasets.py --output .agents/artifacts/sfdmu-v5-validation-report.md
+# Save to file (regenerable; do not commit it)
+python scripts/validate_sfdmu_v5_datasets.py --output "${TMPDIR:-/tmp}/sfdmu-v5-validation-report.md"
 ```
 
 #### Data plan directory structure
@@ -94,7 +92,7 @@ datasets/sfdmu/
 └── extractions/       # extract output: <plan-name>/<timestamp>/ and .../processed/
 ```
 
-**Examples:** `datasets/sfdmu/qb/en-US/qb-pcm`, `datasets/sfdmu/mfg/en-US/mfg-pcm`.
+**Examples:** `datasets/sfdmu/qb/en-US/qb-pcm`, `datasets/sfdmu/mfg/en-US/mfg-pcm`. The `mfg` plans are not part of the default build: no CCI task, flow or flag in `cumulusci.yml` loads them, so they are loaded by hand (see [`datasets/sfdmu/mfg/README.md`](../../datasets/sfdmu/mfg/README.md)). The `q3-*` plans (`q3-pcm`, `q3-pricing`, `q3-tax`, `q3-billing`, `q3-dro`, `q3-rating`, `q3-rating-entitlements`, `q3-rates`) are wired, but load only when `q3` is on and `qb` is off (defaults `q3: false`, `qb: true`); most also need their feature flags (`q3-tax`: `tax`; `q3-billing`: `billing` and `tax`; `q3-dro`: `dro`; `q3-rating` and `q3-rating-entitlements`: `rating`; `q3-rates`: `rating` and `rates`); the tax, billing, rating and rates loads also skip on `refresh`.
 For this standard shape/locale/plan layout, `ExtractSFDMUData` defaults to
 `datasets/sfdmu/extractions/<plan-name>/<timestamp>/`, with post-processed CSVs
 under `processed/`. The default base is derived from the plan's directory depth:
@@ -125,9 +123,9 @@ precedence over that base. See the [extraction task](../../tasks/rlm_sfdmu.py).
 | qb-transactionprocessingtypes | `datasets/sfdmu/qb/en-US/qb-transactionprocessingtypes/` | Transaction Processing Type records | [README](../../datasets/sfdmu/qb/en-US/qb-transactionprocessingtypes/README.md) |
 | qb-rating | `datasets/sfdmu/qb/en-US/qb-rating/` | Rating design-time data | [README](../../datasets/sfdmu/qb/en-US/qb-rating/README.md) |
 | qb-rates | `datasets/sfdmu/qb/en-US/qb-rates/` | Rates data | [README](../../datasets/sfdmu/qb/en-US/qb-rates/README.md) |
+| qb-rating-entitlements | `datasets/sfdmu/qb/en-US/qb-rating-entitlements/` | Per-product usage policies (`ProductUsageResourcePolicy`) and grants (`ProductUsageGrant`), loaded right after `qb-rating` | [README](../../datasets/sfdmu/qb/en-US/qb-rating-entitlements/README.md) |
 | qb-prm | `datasets/sfdmu/qb/en-US/qb-prm/` | Partner Relationship Management (channel programs, levels, members) | [README](../../datasets/sfdmu/qb/en-US/qb-prm/README.md) |
 | qb-prm-pricing | `datasets/sfdmu/qb/en-US/qb-prm-pricing/` | PRM pricing overlay data (partner accounts, channel programs, member pricing, account self-lookups) | [README](../../datasets/sfdmu/qb/en-US/qb-prm-pricing/README.md) |
-| qb-accounting | `datasets/sfdmu/qb/en-US/qb-accounting/` | General ledger and billing accounting reference data (not wired into CCI) | [README](../../datasets/sfdmu/qb/en-US/qb-accounting/README.md) |
 | qb-approvals | `datasets/sfdmu/qb/en-US/qb-approvals/` | Advanced Approvals notification records | [README](../../datasets/sfdmu/qb/en-US/qb-approvals/README.md) |
 | qb-clm | `datasets/sfdmu/qb/en-US/qb-clm/` | Contract clauses and lifecycle state definitions | [README](../../datasets/sfdmu/qb/en-US/qb-clm/README.md) |
 | qb-guidedselling-products | `datasets/sfdmu/qb/en-US/qb-guidedselling-products/` | Guided-selling attributes for existing products | [README](../../datasets/sfdmu/qb/en-US/qb-guidedselling-products/README.md) |
